@@ -18,6 +18,9 @@ struct OuterDependencies {
     paths: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     incomplete_reasons: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    command: Option<String>,
+    replayed: bool,
 }
 
 fn outer_dependencies(cache_data: &CacheData) -> OuterDependencies {
@@ -55,6 +58,8 @@ fn outer_dependencies(cache_data: &CacheData) -> OuterDependencies {
         complete,
         paths,
         incomplete_reasons,
+        command: None,
+        replayed: false,
     }
 }
 
@@ -141,8 +146,8 @@ mod tests {
         unsafe {
             std::env::set_var("INCR_DOCKER_DEPENDENCY_REPORT", &temp_dir);
         }
-        write_outer_dependencies(&cache_data).unwrap();
-        write_outer_dependencies(&cache_data).unwrap();
+        write_outer_dependencies(&cache_data, Some("test"), false).unwrap();
+        write_outer_dependencies(&cache_data, Some("test"), true).unwrap();
         unsafe {
             std::env::remove_var("INCR_DOCKER_DEPENDENCY_REPORT");
         }
@@ -164,12 +169,19 @@ mod tests {
 
 static REPORT_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-pub(crate) fn write_outer_dependencies(cache_data: &CacheData) -> Result<()> {
+pub(crate) fn write_outer_dependencies(
+    cache_data: &CacheData,
+    command: Option<&str>,
+    replayed: bool,
+) -> Result<()> {
     let Some(report_path) = std::env::var_os("INCR_DOCKER_DEPENDENCY_REPORT") else {
         return Ok(());
     };
     let path = Path::new(&report_path);
-    let mut record = serde_json::to_vec(&outer_dependencies(cache_data))?;
+    let mut deps = outer_dependencies(cache_data);
+    deps.command = command.map(str::to_owned);
+    deps.replayed = replayed;
+    let mut record = serde_json::to_vec(&deps)?;
 
     // If report_path is a directory (or ends with a path separator), write lock-free
     // individual command files in that directory.

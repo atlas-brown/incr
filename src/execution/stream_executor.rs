@@ -70,7 +70,7 @@ pub(crate) fn execute(config: &Config, command: &Command) -> Result<ExitCode> {
             "[incr] command cache: {} {:?} replayed without starting command (empty stdin)",
             command.name, command.arguments
         );
-        execution::record::write_outer_dependencies(&candidate.data)?;
+        execution::record::write_outer_dependencies(&candidate.data, Some(&command.name), true)?;
         return run::replay(
             config,
             &candidate.cache,
@@ -95,7 +95,7 @@ pub(crate) fn execute(config: &Config, command: &Command) -> Result<ExitCode> {
                     "[incr] command cache: {} {:?} replayed without starting command (stdin read first)",
                     command.name, command.arguments
                 );
-                execution::record::write_outer_dependencies(&candidate.data)?;
+                execution::record::write_outer_dependencies(&candidate.data, Some(&command.name), true)?;
                 return run::replay(
                     config,
                     &candidate.cache,
@@ -186,7 +186,7 @@ pub(crate) fn execute(config: &Config, command: &Command) -> Result<ExitCode> {
 
     match cache_status {
         CacheStatus::Valid(cached_data) => {
-            execution::record::write_outer_dependencies(&cached_data)?;
+            execution::record::write_outer_dependencies(&cached_data, Some(&command.name), true)?;
             debug_log!(
                 "Cache valid: {} {:?} {}",
                 command.name,
@@ -207,7 +207,7 @@ pub(crate) fn execute(config: &Config, command: &Command) -> Result<ExitCode> {
             let stdout_file = run::stdout_file_state(stdout_before, outputs.stdout_length);
             let (status, cached_data) =
                 save_command_data(config, command, cache, &runtime, exit_code, stdout_file)?;
-            execution::record::write_outer_dependencies(&cached_data)?;
+            execution::record::write_outer_dependencies(&cached_data, Some(&command.name), false)?;
             Ok(if outputs.broken_pipe {
                 BROKEN_PIPE_CODE
             } else {
