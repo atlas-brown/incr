@@ -93,6 +93,8 @@ mod tests {
                 complete: true,
                 paths: vec!["/workspace/input".to_owned()],
                 incomplete_reasons: Vec::new(),
+                command: None,
+                replayed: false,
             }
         );
     }
