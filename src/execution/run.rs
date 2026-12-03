@@ -88,6 +88,11 @@ pub(crate) fn replay(
     } else {
         None
     };
+    // Files before the stream when stdout is not a file: a reader may act on the stream at once (cargo pipelining).
+    let commit_first = stdout_file_stat().is_none() && !config.short_circuit && !data.write_outputs.is_empty();
+    if commit_first {
+        cache.commit_output()?;
+    }
     let stdout = output_data(
         &cache.get_stdout_file(),
         forwarded.stdout_length,
@@ -108,7 +113,7 @@ pub(crate) fn replay(
     let broken_pipe = forwarded.broken_pipe
         || stdout == TransferOutcome::BrokenPipe
         || stderr == TransferOutcome::BrokenPipe;
-    if (!broken_pipe || !config.short_circuit) && !data.write_outputs.is_empty() {
+    if !commit_first && (!broken_pipe || !config.short_circuit) && !data.write_outputs.is_empty() {
         cache.commit_output()?;
     }
     Ok(if broken_pipe {
