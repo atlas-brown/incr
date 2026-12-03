@@ -34,6 +34,7 @@ pub(crate) const DEBUG_LOGS: bool = DEBUG;
 pub(crate) const DEBUG_LOG_PATH: &str = "incr/debug_log.txt";
 
 pub(crate) const EXCLUDED_VARIABLES: &[&str] = &[
+    "CARGO_MAKEFLAGS",
     "EXECID",
     "GIT_ASKPASS",
     "IGNORE_FILE",
@@ -135,6 +136,13 @@ pub(crate) fn docker_cache_paths() -> Vec<PathBuf> {
                 .filter(|path| path.is_absolute() && path != Path::new("/"))
                 .collect()
         })
+        .unwrap_or_default()
+}
+
+/// Dirs whose listing is not an input (`INCR_UNLISTED_DIRS`, colon-separated), e.g. rustc's `-L` dirs.
+pub(crate) fn unlisted_dirs() -> Vec<PathBuf> {
+    std::env::var_os("INCR_UNLISTED_DIRS")
+        .map(|paths| std::env::split_paths(&paths).filter(|path| path.is_absolute()).collect())
         .unwrap_or_default()
 }
 

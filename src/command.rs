@@ -147,6 +147,7 @@ pub(crate) fn create(arguments: Vec<String>, environment: &HashMap<String, Strin
         .iter()
         .filter_map(|(variable, value)| {
             if !excluded_variables.contains(variable.as_str())
+                && !is_mktemp_path(value)
                 && (!variable.starts_with("BASH_FUNC_") || !variable.ends_with("%%"))
             {
                 Some((variable.clone(), value.clone()))
@@ -244,9 +245,33 @@ fn executable_state(name: &str, environment: &BTreeMap<String, String>) -> Optio
     None
 }
 
+// A default `mktemp` path is random per run, so keying on it never hits.
+fn is_mktemp_path(value: &str) -> bool {
+    let Some(name) = value.strip_prefix("/tmp/tmp.") else {
+        return false;
+    };
+    name.len() == 10 && name.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+// Cargo's jobserver pipe only hands out tokens; it never changes outputs.
+fn jobserver_descriptors() -> Vec<i32> {
+    let Ok(flags) = std::env::var("CARGO_MAKEFLAGS") else {
+        return Vec::new();
+    };
+    flags
+        .split_whitespace()
+        .filter_map(|flag| {
+            flag.strip_prefix("--jobserver-auth=")
+                .or_else(|| flag.strip_prefix("--jobserver-fds="))
+        })
+        .flat_map(|fds| fds.split(',').filter_map(|fd| fd.parse::<i32>().ok()).collect::<Vec<_>>())
+        .collect()
+}
+
 /// Extra inherited descriptors carry state/communication outside the stdin
 /// cache key. Do not memoize them. Ignore Rust's own close-on-exec handles.
 fn has_inherited_descriptors() -> Result<bool> {
+    let jobserver = jobserver_descriptors();
     for entry in fs::read_dir("/proc/self/fd")? {
         let entry = entry?;
         let Some(fd) = entry
@@ -256,7 +281,7 @@ fn has_inherited_descriptors() -> Result<bool> {
         else {
             continue;
         };
-        if fd <= 2 {
+        if fd <= 2 || jobserver.contains(&fd) {
             continue;
         }
         let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
@@ -710,6 +735,22 @@ pub(crate) fn stop_observed_child(child: &mut Child) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mktemp_paths_and_cargo_makeflags_do_not_change_command_identity() -> Result<()> {
+        let base = HashMap::from([("PATH".to_owned(), "/bin:/usr/bin".to_owned())]);
+        let mut first = base.clone();
+        first.insert("TMPFILE".to_owned(), "/tmp/tmp.Ab3dEf9hIj".to_owned());
+        first.insert("CARGO_MAKEFLAGS".to_owned(), "-j --jobserver-fds=3,4".to_owned());
+        let mut second = base.clone();
+        second.insert("TMPFILE".to_owned(), "/tmp/tmp.Zz0yXw1vUt".to_owned());
+        second.insert("CARGO_MAKEFLAGS".to_owned(), "-j --jobserver-auth=5,6".to_owned());
+        let argv = vec!["echo".to_owned(), "value".to_owned()];
+        assert_eq!(create(argv.clone(), &first)?.hash, create(argv.clone(), &second)?.hash);
+        assert!(!is_mktemp_path("/tmp/tmp.short"));
+        assert!(!is_mktemp_path("/tmp/mydir/tmp.Ab3dEf9hIj"));
+        Ok(())
+    }
 
     #[test]
     fn debug_cache_flag_does_not_change_command_identity() -> Result<()> {

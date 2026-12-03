@@ -122,6 +122,7 @@ fn parse_observe_with_cache_paths(
     if report.dependency_version != 12 {
         anyhow::bail!("unsupported Observe dependency protocol");
     }
+    let unlisted = crate::config::unlisted_dirs();
     let tracked = |path: &Path| {
         path.is_absolute()
             && !OBSERVE_READ_EXCLUDED_PATHS
@@ -153,6 +154,13 @@ fn parse_observe_with_cache_paths(
         // Absent cache-dir ancestors reflect the mount, not the build's input.
         if crate::config::is_cache_dependency(&path, matches!(observed, ObservedDependency::Absent), &cache_paths) {
             continue;
+        }
+        // Unlisted dirs (rustc -L): the directory is an input, its listing is not.
+        if unlisted.contains(&path) {
+            if let Some(key) = directory_now(&path) {
+                trace.initial_dependencies.insert(path, key);
+                continue;
+            }
         }
         let key = match observed {
             ObservedDependency::Absent => DependencyKey::DoesNotExist,
@@ -329,6 +337,17 @@ fn parse_observe_with_cache_paths(
             ObservedDependency::Uncacheable => DependencyKey::Uncacheable,
         };
         trace.initial_dependencies.insert(path, key);
+    }
+
+    fn directory_now(path: &Path) -> Option<DependencyKey> {
+        use std::os::unix::fs::MetadataExt;
+        let metadata = std::fs::symlink_metadata(path).ok().filter(|metadata| metadata.is_dir())?;
+        Some(DependencyKey::ParentDirectory {
+            mode: metadata.mode(),
+            uid: metadata.uid(),
+            gid: metadata.gid(),
+            access: crate::ops::permissions::effective_access(path).ok()?,
+        })
     }
 
     fn add_extended_attributes(dependency: DependencyKey, hash: Option<u64>) -> DependencyKey {
