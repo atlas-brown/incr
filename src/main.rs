@@ -117,12 +117,21 @@ fn run() -> Result<ExitCode> {
     if std::io::stdin().is_terminal()
         || std::io::stdout().is_terminal()
         || std::io::stderr().is_terminal()
-        || (command.inherited_descriptors && !annotation::ignores_inherited_descriptors(&command))
+        || (!command.inherited_descriptors.is_empty()
+            && !command::can_watch_descriptors(&config, &command.inherited_descriptors)
+            && !annotation::ignores_inherited_descriptors(&command))
         || (!config.full_tracing && annotation::skip_command(&command, &environment))
     {
         return Err(skip_executor::execute(&command));
     }
 
+    // The eBPF observer reports any use of an inherited fd; a used one keeps the record from being saved.
+    if !command.inherited_descriptors.is_empty()
+        && command::can_watch_descriptors(&config, &command.inherited_descriptors)
+    {
+        ops::debug_log!("[incr] watching inherited fds {:?} for use", command.inherited_descriptors);
+        command::watch_inherited_descriptors(command.inherited_descriptors.clone());
+    }
     let chunk = !config.disable_cache
         && !config.full_tracing
         && config.enable_annotations

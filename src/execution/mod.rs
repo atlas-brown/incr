@@ -54,6 +54,8 @@ pub(crate) struct Trace {
     pub(crate) writes: HashSet<PathBuf>,
     pub(crate) initial_file_ids: HashMap<PathBuf, (u64, u64)>,
     pub(crate) initial_dependencies: HashMap<PathBuf, crate::cache::DependencyKey>,
+    /// Inherited fds the observer watched for use (its report's `inherited_fds_watched`).
+    pub(crate) inherited_fds_watched: Vec<i32>,
 }
 
 pub(crate) fn parse_trace(runtime: &Runtime) -> Result<Trace> {
@@ -80,6 +82,7 @@ pub(crate) fn parse_trace(runtime: &Runtime) -> Result<Trace> {
             // reports unknown pre-write states instead of hashing at drain.
             prestate: false,
             ignore_cache_dependency: crate::config::docker_cache_paths(),
+            inherited_fds: crate::command::watched_descriptors().to_vec(),
         };
         let mut outcome = session.collect(&options, 0)?;
         outcome.drop_ignored(&options);
@@ -97,6 +100,14 @@ pub(crate) fn parse_trace(runtime: &Runtime) -> Result<Trace> {
         fs::remove_file(&trace_file)?;
     }
 
+    let unwatched: Vec<i32> = crate::command::watched_descriptors()
+        .iter()
+        .copied()
+        .filter(|fd| !trace.inherited_fds_watched.contains(fd))
+        .collect();
+    if !unwatched.is_empty() {
+        trace.replay_barriers.push(format!("inherited fds not watched by the observer: {unwatched:?}"));
+    }
     trace.reads.retain(|path| is_tracked_path(path));
     trace.writes.retain(|path| is_tracked_path(path));
 

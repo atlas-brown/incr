@@ -22,7 +22,8 @@ pub(crate) struct Command {
     pub(crate) arguments: Vec<String>,
     pub(crate) environment: BTreeMap<String, String>,
     pub(crate) hash: u64,
-    pub(crate) inherited_descriptors: bool,
+    /// Inherited fds above 2 (not close-on-exec, not cargo's jobserver).
+    pub(crate) inherited_descriptors: Vec<i32>,
     pub(crate) standard_tool: bool,
 }
 
@@ -180,7 +181,7 @@ pub(crate) fn create(arguments: Vec<String>, environment: &HashMap<String, Strin
         arguments,
         environment,
         hash,
-        inherited_descriptors: has_inherited_descriptors()?,
+        inherited_descriptors: inherited_descriptors()?,
         standard_tool,
     })
 }
@@ -268,10 +269,10 @@ fn jobserver_descriptors() -> Vec<i32> {
         .collect()
 }
 
-/// Extra inherited descriptors carry state/communication outside the stdin
-/// cache key. Do not memoize them. Ignore Rust's own close-on-exec handles.
-fn has_inherited_descriptors() -> Result<bool> {
+/// Inherited fds can carry state outside the cache key; Rust's own close-on-exec handles are not inherited.
+fn inherited_descriptors() -> Result<Vec<i32>> {
     let jobserver = jobserver_descriptors();
+    let mut fds = Vec::new();
     for entry in fs::read_dir("/proc/self/fd")? {
         let entry = entry?;
         let Some(fd) = entry
@@ -286,10 +287,30 @@ fn has_inherited_descriptors() -> Result<bool> {
         }
         let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
         if flags >= 0 && flags & libc::FD_CLOEXEC == 0 {
-            return Ok(true);
+            fds.push(fd);
         }
     }
-    Ok(false)
+    fds.sort_unstable();
+    Ok(fds)
+}
+
+/// Inherited fds the observer must watch: any use of one keeps the record from being saved.
+static WATCHED_FDS: std::sync::OnceLock<Vec<i32>> = std::sync::OnceLock::new();
+
+pub(crate) fn watch_inherited_descriptors(fds: Vec<i32>) {
+    let _ = WATCHED_FDS.set(fds);
+}
+
+pub(crate) fn watched_descriptors() -> &'static [i32] {
+    WATCHED_FDS.get().map_or(&[], Vec::as_slice)
+}
+
+/// Whether the eBPF observer can watch `fds` for use (it covers fds 3..=63).
+pub(crate) fn can_watch_descriptors(config: &Config, fds: &[i32]) -> bool {
+    config.observe_ebpf
+        && config.observe_command.is_some()
+        && std::env::var_os("OBSERVE_DAEMON_SOCKET").is_some()
+        && fds.iter().all(|fd| (3..64).contains(fd))
 }
 
 pub(crate) fn spawn(config: &Config, command: &Command, runtime: &Runtime) -> Result<ChildContext> {
@@ -429,6 +450,9 @@ fn spawn_child(config: &Config, command: &Command, runtime: &Runtime) -> Result<
             child.args(["--json", "--hash", "--dependencies"]);
             if config.observe_ebpf {
                 child.arg("--ebpf");
+                for fd in watched_descriptors() {
+                    child.arg("--inherited-fd").arg(fd.to_string());
+                }
                 for path in crate::config::docker_cache_paths() {
                     child.arg("--ignore-cache-dependency").arg(path);
                 }
@@ -514,7 +538,7 @@ fn spawn_child_daemon(
         .observe_detach_executable
         .as_deref()
         .map(Path::new);
-    let session = observe_core::register(socket, detach)?;
+    let session = observe_core::register(socket, detach, watched_descriptors())?;
     *runtime.daemon_session.borrow_mut() = Some(session);
     Ok(child.spawn()?)
 }

@@ -14,6 +14,8 @@ struct Report {
     #[serde(default)]
     dependency_report_incomplete_reasons: Vec<String>,
     replay_barriers: Vec<String>,
+    #[serde(default)]
+    inherited_fds_watched: Vec<i32>,
     dependencies: Vec<Dependency>,
     reads: Vec<ReportPath>,
     writes: Vec<Write>,
@@ -132,6 +134,7 @@ fn parse_observe_with_cache_paths(
     };
     let mut trace = Trace {
         replay_barriers: report.replay_barriers,
+        inherited_fds_watched: report.inherited_fds_watched,
         dependency_report_complete: report.dependency_report_complete,
         dependency_report_incomplete_reasons: report.dependency_report_incomplete_reasons,
         ..Trace::default()
@@ -428,6 +431,23 @@ mod tests {
         assert!(!trace.initial_dependencies.contains_key(Path::new("/root/.cache")));
         assert!(trace.initial_dependencies.contains_key(Path::new("/root/.config")));
         assert!(!trace.initial_dependencies.contains_key(Path::new("/root/.cache/uv/x")));
+    }
+
+    #[test]
+    fn parses_watched_inherited_fds() {
+        let path = std::env::temp_dir().join(format!(
+            "incr-observe-report-{}-{}.json",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        std::fs::write(
+            &path,
+            r#"{"dependency_version":12,"dependency_report_complete":true,"replay_barriers":[],"inherited_fds_watched":[5,9],"dependencies":[],"reads":[],"writes":[]}"#,
+        )
+        .unwrap();
+        let trace = parse_observe(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(trace.inherited_fds_watched, vec![5, 9]);
     }
 
     #[test]

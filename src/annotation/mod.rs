@@ -10,8 +10,7 @@ pub(crate) fn skip_command(command: &Command, environment: &HashMap<String, Stri
         || environment.contains_key(&format!("BASH_FUNC_{}%%", command.name))
 }
 
-/// Standard tools that never use an inherited fd above 2 (configure's `exec 5>>config.log`).
-// TODO: temporary allowlist; replace by having observe report reads/writes on inherited fds.
+/// Standard tools that never use an inherited fd above 2; only for observers that cannot watch fd use (not eBPF).
 pub(crate) fn ignores_inherited_descriptors(command: &Command) -> bool {
     const TOOLS: &[&str] = &[
         "awk", "basename", "cat", "chmod", "cp", "cut", "dirname", "egrep", "expr", "fgrep",
