@@ -267,7 +267,14 @@ pub(crate) fn replay_unchecked(directory: &Path) -> Result<()> {
     if manifest.version != 5 {
         bail!("unsupported filesystem effect version");
     }
-    replay_manifest(directory, &manifest)
+    let started = std::time::Instant::now();
+    replay_manifest(directory, &manifest)?;
+    crate::ops::debug_log!(
+        "[incr] timing: replay effects {:.3}s ({} entries)",
+        started.elapsed().as_secs_f64(),
+        manifest.entries.len()
+    );
+    Ok(())
 }
 
 fn replay_manifest(directory: &Path, manifest: &Manifest) -> Result<()> {
@@ -281,11 +288,16 @@ fn replay_manifest(directory: &Path, manifest: &Manifest) -> Result<()> {
             TemporaryPermissions::with_parents(&entry.path, &managed_paths, || remove_tree(&entry.path))?;
         }
     }
-    for entry in &manifest.entries {
-        if !matches!(entry.effect, Effect::Missing) {
-            TemporaryPermissions::with_parents(&entry.path, &managed_paths, || {
-                replay_entry(directory, entry)
-            })?;
+    // Root never takes temporary grants, so entries cannot race on parent modes.
+    if unsafe { libc::geteuid() } == 0 {
+        replay_parallel(directory, manifest)?;
+    } else {
+        for entry in &manifest.entries {
+            if !matches!(entry.effect, Effect::Missing) {
+                TemporaryPermissions::with_parents(&entry.path, &managed_paths, || {
+                    replay_entry(directory, entry)
+                })?;
+            }
         }
     }
     // Children are installed before read-only parent modes become final.
@@ -300,6 +312,36 @@ fn replay_manifest(directory: &Path, manifest: &Manifest) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Directories and symlinks in order, then files, then hard links to those files.
+fn replay_parallel(directory: &Path, manifest: &Manifest) -> Result<()> {
+    let mut files = Vec::new();
+    let mut links = Vec::new();
+    let mut chained_links = Vec::new();
+    let link_paths: HashSet<_> = manifest
+        .entries
+        .iter()
+        .filter(|entry| matches!(entry.effect, Effect::HardLink { .. }))
+        .map(|entry| entry.path.as_path())
+        .collect();
+    for entry in &manifest.entries {
+        match &entry.effect {
+            Effect::Missing => (),
+            Effect::Directory { .. } | Effect::Symlink { .. } => replay_entry(directory, entry)?,
+            Effect::File { .. } => files.push(entry),
+            Effect::HardLink { target } if link_paths.contains(target.as_path()) => chained_links.push(entry),
+            Effect::HardLink { .. } => links.push(entry),
+        }
+    }
+    for batch in [&files, &links] {
+        crate::ops::thread::parallel_process(batch, |chunk| {
+            chunk.iter().try_for_each(|entry| replay_entry(directory, entry))
+        })?;
+    }
+    chained_links
+        .iter()
+        .try_for_each(|entry| replay_entry(directory, entry))
 }
 
 fn replay_entry(directory: &Path, entry: &Entry) -> Result<()> {
